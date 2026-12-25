@@ -1,0 +1,254 @@
+import type { Channel, ClientEvent, Message, Network, ServerEvent } from "../src/protocol.ts";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const log = $("log");
+const input = $<HTMLInputElement>("text");
+const BARS = "▁▂▃▄▅▆▇█";
+
+let socket: WebSocket | null = null;
+let networks: Network[] = [];
+let current: { net: string; chan: string } | null = null;
+let oldest: number | undefined;
+let more = false;
+let loading = false;
+let retry = 0;
+let lastDay = "";
+let alarmTimer = 0;
+
+/** All text from IRC goes through textContent, never through HTML. */
+function el(tag: string, cls = "", text = ""): HTMLElement {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text) node.textContent = text;
+  return node;
+}
+
+const send = (event: ClientEvent): boolean => {
+  if (socket?.readyState !== WebSocket.OPEN) return false;
+  socket.send(JSON.stringify(event));
+  return true;
+};
+const find = (net: string, chan: string): [Network, Channel] | null => {
+  const network = networks.find((n) => n.id === net);
+  const channel = network?.channels.find((c) => c.name === chan);
+  return network && channel ? [network, channel] : null;
+};
+const isCurrent = (net: string, chan: string) => current?.net === net && current.chan === chan;
+const visible = () => !document.hidden && (document.body.dataset.view === "chat" || innerWidth >= 800);
+const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+
+function hue(nick: string): number {
+  let h = 0;
+  for (const c of nick.toLowerCase()) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return h % 360;
+}
+
+function alarm(text: string, seconds = 0): void {
+  clearTimeout(alarmTimer);
+  $("alarm").textContent = text;
+  $("alarm").hidden = !text;
+  if (seconds) alarmTimer = window.setTimeout(checkLinks, seconds * 1000);
+}
+
+function checkLinks(): void {
+  if (socket?.readyState !== WebSocket.OPEN) return alarm("NO CONTACT WITH SERVER. RECONNECTING");
+  const down = networks.filter((n) => n.state !== "up");
+  const since = (n: Network) => new Date(n.since).toTimeString().slice(0, 5);
+  alarm(down.map((n) => `${n.name.toUpperCase()} LINK DOWN SINCE ${since(n)}`).join("  ·  "));
+}
+
+function drawStrips(): void {
+  $("links").replaceChildren(
+    ...networks.map((n) => {
+      const link = el("span", `link ${n.state}`, n.name);
+      link.title = `${n.name}: ${n.state}`;
+      return link;
+    }),
+  );
+  $("strips").replaceChildren(
+    ...networks.flatMap((n) => [
+      el("h2", n.state, `${n.name} ${n.state === "up" ? n.nick : n.state}`),
+      ...n.channels.map((c) => {
+        const strip = el("button", "strip");
+        if (isCurrent(n.id, c.name)) strip.setAttribute("aria-current", "true");
+        if (c.unread) strip.classList.add("unread");
+        if (c.mentions) strip.classList.add("mention");
+        const peak = Math.max(6, ...c.traffic);
+        const traffic = el("span", "traffic", c.traffic.map((v) => BARS[Math.round((v / peak) * 7)]).join(""));
+        traffic.setAttribute("aria-hidden", "true");
+        const count = el("span", "count", c.mentions ? `@${c.mentions}` : c.unread ? String(Math.min(c.unread, 999)) : "");
+        strip.append(el("span", "name", c.name), count, traffic);
+        strip.onclick = () => open(n.id, c.name);
+        return strip;
+      }),
+    ]),
+  );
+}
+
+function body(text: string): Node[] {
+  return text.split(/(https?:\/\/[^\s<>"]+)/).map((part, i) => {
+    if (i % 2 === 0) return document.createTextNode(part);
+    const link = el("a", "", part) as HTMLAnchorElement;
+    link.href = part;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    return link;
+  });
+}
+
+function row(m: Message): HTMLElement {
+  const line = el("div", `line ${m.kind}${m.mention ? " mention" : ""}${m.own ? " own" : ""}`);
+  const date = new Date(m.time);
+  const time = el("time", "", date.toTimeString().slice(0, 5)) as HTMLTimeElement;
+  time.dateTime = date.toISOString();
+  time.title = date.toLocaleString();
+  const from = el("span", "from", m.from);
+  from.style.setProperty("--h", String(hue(m.from)));
+  const text = el("span", "text");
+  text.append(...body(m.text));
+  line.append(time, from, text);
+  return line;
+}
+
+function rows(msgs: Message[]): HTMLElement[] {
+  return msgs.flatMap((m) => {
+    const day = new Date(m.time).toDateString();
+    const divider = day === lastDay ? [] : [el("div", "day", day)];
+    lastDay = day;
+    return [...divider, row(m)];
+  });
+}
+
+function open(net: string, chan: string): void {
+  const found = find(net, chan);
+  if (!found) return;
+  const [network, channel] = found;
+  current = { net, chan };
+  oldest = undefined;
+  more = false;
+  lastDay = "";
+  localStorage.setItem("channel", JSON.stringify(current));
+  document.body.dataset.view = "chat";
+  $("title").textContent = chan;
+  $("topic").textContent = channel.topic || "No topic";
+  $("nick").textContent = `${network.nick}>`;
+  input.disabled = $<HTMLButtonElement>("send").disabled = false;
+  input.placeholder = `Transmit to ${chan}`;
+  log.replaceChildren();
+  $("latest").hidden = true;
+  loading = send({ t: "history", net, chan });
+  markRead();
+  if (matchMedia("(pointer: fine)").matches) input.focus();
+}
+
+function markRead(): void {
+  const found = current && find(current.net, current.chan);
+  if (!found || !visible()) return;
+  if (found[1].unread || found[1].mentions) send({ t: "read", ...current! });
+  found[1].unread = found[1].mentions = 0;
+  drawStrips();
+}
+
+function receive(event: ServerEvent): void {
+  switch (event.t) {
+    case "state": {
+      networks = event.networks;
+      drawStrips();
+      checkLinks();
+      const view = document.body.dataset.view;
+      const saved = current ?? JSON.parse(localStorage.getItem("channel") ?? "null");
+      if (saved) open(saved.net, saved.chan);
+      if (view) document.body.dataset.view = view;
+      break;
+    }
+    case "link": {
+      const network = networks.find((n) => n.id === event.net);
+      if (network) Object.assign(network, { state: event.state, since: event.since });
+      drawStrips();
+      checkLinks();
+      break;
+    }
+    case "history": {
+      if (!isCurrent(event.net, event.chan)) return;
+      const first = oldest === undefined;
+      const height = log.scrollHeight;
+      const keep = lastDay;
+      lastDay = "";
+      if (first) log.replaceChildren(...rows(event.msgs));
+      else {
+        log.prepend(...rows(event.msgs));
+        lastDay = keep;
+      }
+      log.scrollTop = first ? log.scrollHeight : log.scrollTop + log.scrollHeight - height;
+      oldest = event.msgs[0]?.time ?? oldest;
+      more = event.more;
+      loading = false;
+      break;
+    }
+    case "msg": {
+      const channel = find(event.net, event.chan)?.[1];
+      if (!channel) return;
+      channel.traffic[channel.traffic.length - 1]!++;
+      const shown = isCurrent(event.net, event.chan);
+      if (!event.m.own && event.m.kind !== "event") {
+        channel.unread++;
+        if (event.m.mention) channel.mentions++;
+      }
+      if (shown && !loading) {
+        const stay = atEnd() || event.m.own;
+        log.append(...rows([event.m]));
+        if (stay) log.scrollTop = log.scrollHeight;
+        else $("latest").hidden = false;
+      }
+      if (shown && visible()) markRead();
+      else drawStrips();
+      break;
+    }
+    case "error":
+      alarm(event.text.toUpperCase(), 6);
+  }
+}
+
+function connect(): void {
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
+  socket.onopen = () => (retry = 0);
+  socket.onmessage = (e) => receive(JSON.parse(e.data));
+  socket.onclose = () => {
+    checkLinks();
+    setTimeout(connect, Math.min(15_000, 500 * 2 ** retry++));
+  };
+}
+
+$("composer").onsubmit = (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (!text || !current) return;
+  // Keep the text if it was not sent.
+  if (send({ t: "send", ...current, text })) input.value = "";
+  else alarm("NOT SENT. NO CONTACT WITH SERVER");
+};
+$("back").onclick = () => (document.body.dataset.view = "list");
+$("latest").onclick = () => (log.scrollTop = log.scrollHeight);
+log.onscroll = () => {
+  if (atEnd()) $("latest").hidden = true;
+  if (log.scrollTop < 80 && more && !loading && current) loading = send({ t: "history", ...current, before: oldest });
+};
+document.addEventListener("visibilitychange", markRead);
+
+function setSun(on: boolean): void {
+  document.documentElement.classList.toggle("sun", on);
+  $("sun").setAttribute("aria-pressed", String(on));
+  document.querySelector('meta[name="theme-color"]')!.setAttribute("content", on ? "#ffffff" : "#000000");
+  localStorage.setItem("sun", on ? "1" : "");
+}
+$("sun").onclick = () => setSun(!document.documentElement.classList.contains("sun"));
+setSun(Boolean(localStorage.getItem("sun")));
+
+const tick = () => {
+  const now = new Date();
+  $("clock").textContent = now.toTimeString().slice(0, 8);
+  $("utc").textContent = `${now.toISOString().slice(11, 16)}Z`;
+};
+tick();
+setInterval(tick, 1000);
+connect();

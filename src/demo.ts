@@ -1,0 +1,122 @@
+// Made-up networks and people, to try the page without IRC.
+import type { Backend } from "./backend.ts";
+import type { Channel, ClientEvent, Message, Network, ServerEvent } from "./protocol.ts";
+
+const NICK = "you";
+const PEOPLE = ["kestrel", "ada_l", "mothwing", "Bitrot", "sparks", "n0va", "tove", "gridlock", "piet", "wren"];
+const LINES = [
+  "power is back in field C, please check your switches",
+  "anyone near the workshop with a spare fibre patch?",
+  "uplink looks clean now, 0 errors in the last 10 minutes",
+  "coffee is ready behind the info desk",
+  "the forecast says wind after 18:00, tie down your antennas",
+  `${NICK}: can you look at the access point by the bar?`,
+  "draft of the map: https://example.org/map",
+  "that was me, sorry, wrong breaker",
+  "who has the keys for the red container?",
+  "radio check on channel 4",
+  "copy that, on my way",
+  "talk in tent 2 is moved to 15:30",
+  "found a blue bottle, it is at the info desk",
+  "+1",
+  "the display is fixed, it was the ribbon cable",
+];
+const TOPICS: Record<string, Record<string, string>> = {
+  campnet: {
+    "#lobby": "Welcome | Be excellent to each other | https://example.org",
+    "#noc": "Network operations | Uplink: green | Report outages here",
+    "#power": "Generators and distribution. Ask before you plug in a kettle",
+    "#volunteers": "Shifts open for tonight: info desk, bar, parking",
+    "#radio": "DECT, LoRa, amateur radio",
+    "#lost-found": "Lost it? Found it? Write it here",
+  },
+  hackint: { "#hackspace": "Open tonight from 19:00", "#electronics": "No magic smoke", "#synth": "Bleeps and bloops" },
+  libera: { "#bun": "Fast things", "#self-hosting": "It was DNS" },
+};
+
+const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)]!;
+
+export class DemoBackend implements Backend {
+  #listeners: ((event: ServerEvent) => void)[] = [];
+  #logs = new Map<string, Message[]>();
+  #networks: Network[];
+  #next = 0;
+
+  constructor() {
+    const now = Date.now();
+    this.#networks = Object.entries(TOPICS).map(([id, topics], n) => ({
+      id,
+      name: id,
+      nick: NICK,
+      state: n === 2 ? "down" : "up",
+      since: now - (n === 2 ? 4 : 5000) * 60_000,
+      channels: Object.entries(topics).map(([name, topic], c) => {
+        const busy = Math.max(0.15, 1 - c * 0.17) * (n ? 0.5 : 1);
+        const count = Math.round(90 * busy);
+        const log = Array.from({ length: count }, (_, i) => this.#message(now - (count - i) * (30_000 / busy), i % 17 === 4));
+        this.#logs.set(`${id} ${name}`, log);
+        return {
+          name,
+          topic,
+          members: Math.round(20 + 300 * busy),
+          unread: c === 0 ? 0 : Math.round(12 * busy * Math.random()),
+          mentions: id === "campnet" && c === 1 ? 2 : 0,
+          traffic: Array.from({ length: 15 }, () => Math.round(busy * 8 * Math.random())),
+        } satisfies Channel;
+      }),
+    }));
+    setInterval(() => this.#chatter(), 2500);
+  }
+
+  networks(): Network[] {
+    return this.#networks;
+  }
+
+  onEvent(listener: (event: ServerEvent) => void): void {
+    this.#listeners.push(listener);
+  }
+
+  handle(event: ClientEvent, reply: (event: ServerEvent) => void): void {
+    const { net, chan } = event;
+    const network = this.#networks.find((n) => n.id === net);
+    const channel = network?.channels.find((c) => c.name === chan);
+    const log = this.#logs.get(`${net} ${chan}`);
+    if (!network || !channel || !log) return reply({ t: "error", text: "No such channel" });
+
+    if (event.t === "read") {
+      channel.unread = channel.mentions = 0;
+    } else if (event.t === "history") {
+      const older = log.filter((m) => m.time < (event.before ?? Infinity));
+      reply({ t: "history", net, chan, msgs: older.slice(-50), more: older.length > 50 });
+    } else if (network.state !== "up") {
+      reply({ t: "error", text: `${network.name} is not connected. The message was not sent.` });
+    } else {
+      this.#add(network, channel, { ...this.#message(Date.now(), false), from: network.nick, text: event.text, own: true, mention: false });
+    }
+  }
+
+  #message(time: number, event: boolean): Message {
+    const id = String(this.#next++);
+    const from = pick(PEOPLE);
+    if (event) return { id, time, from, text: pick(["joined", "left (Quit: bye)", "left (Ping timeout)"]), kind: "event" };
+    if (Math.random() < 0.05) return { id, time, from, text: "waves from the roof", kind: "action" };
+    const text = pick(LINES);
+    return { id, time, from, text, kind: "msg", mention: text.startsWith(`${NICK}:`) };
+  }
+
+  #add(network: Network, channel: Channel, m: Message): void {
+    this.#logs.get(`${network.id} ${channel.name}`)!.push(m);
+    if (!m.own && m.kind !== "event") {
+      channel.unread++;
+      if (m.mention) channel.mentions++;
+    }
+    channel.traffic[channel.traffic.length - 1]!++;
+    for (const listener of this.#listeners) listener({ t: "msg", net: network.id, chan: channel.name, m });
+  }
+
+  #chatter(): void {
+    const network = pick(this.#networks.filter((n) => n.state === "up"));
+    const channel = network.channels[Math.floor(Math.random() ** 2 * network.channels.length)]!;
+    this.#add(network, channel, this.#message(Date.now(), Math.random() < 0.08));
+  }
+}
