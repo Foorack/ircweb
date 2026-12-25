@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import type { Backend } from "./backend.ts";
 import { DemoBackend } from "./demo.ts";
+import { SojuBackend } from "./soju.ts";
 import { type ServerEvent, parseClientEvent } from "./protocol.ts";
 
 const web = join(import.meta.dir, "..", "web");
@@ -90,12 +91,19 @@ export async function serve(options: Options) {
 
 if (import.meta.main) {
   const env = process.env;
-  if (!env.DEMO) {
-    console.error("Only the demo works in this version. Run: bun run demo");
+  if (!env.DEMO && !(env.SOJU_USER && env.SOJU_PASSWORD)) {
+    console.error("Set SOJU_USER and SOJU_PASSWORD, or try the demo: bun run demo");
     process.exit(1);
   }
+  const soju = {
+    host: env.SOJU_HOST ?? "127.0.0.1",
+    port: Number(env.SOJU_PORT ?? 6667),
+    tls: env.SOJU_TLS === "true",
+    user: env.SOJU_USER ?? "",
+    password: env.SOJU_PASSWORD ?? "",
+  };
   const server = await serve({
-    backend: new DemoBackend(),
+    backend: env.DEMO ? new DemoBackend() : await SojuBackend.start(soju, env.CHANNELS_FILE ?? "channels.json"),
     host: env.HOST ?? "127.0.0.1",
     port: Number(env.PORT ?? 3000),
     authHeader: env.AUTH_HEADER ?? "",

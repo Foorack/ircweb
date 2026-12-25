@@ -1,0 +1,12 @@
+{
+  "networks": [
+    {
+      "name": "libera",
+      "host": "irc.libera.chat",
+      "port": 6697,
+      "tls": true,
+      "nick": "your-nick",
+      "channels": ["#ircweb-example", "#another-example"]
+    }
+  ]
+}

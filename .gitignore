@@ -5,3 +5,4 @@ dist/
 /config.json
 /data/
 *.log
+/channels.json*

@@ -71,6 +71,7 @@ main { grid-area: main; position: relative; display: flex; flex-direction: colum
 .line.notice .text { color: var(--amber); }
 .line.own .from { color: var(--green); }
 .line.mention { background: color-mix(in srgb, var(--pink) 18%, transparent); box-shadow: inset 4px 0 var(--pink); }
+.info { color: var(--amber); white-space: pre-wrap; overflow-wrap: anywhere; padding: 0 .3rem; }
 .day { text-align: center; color: var(--amber); margin: .5rem 0; }
 #latest { position: absolute; right: 1rem; bottom: 4.4rem; padding: .5rem .8rem; background: var(--amber); color: #000; border: 0; font-weight: 700; }
 .sun #latest { color: #fff; }

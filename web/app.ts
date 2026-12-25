@@ -204,6 +204,32 @@ function receive(event: ServerEvent): void {
       else drawStrips();
       break;
     }
+    case "networks":
+      networks = event.networks;
+      drawStrips();
+      checkLinks();
+      break;
+    case "channels": {
+      const network = networks.find((n) => n.id === event.net);
+      if (!network) return;
+      Object.assign(network, { nick: event.nick, channels: event.channels });
+      const shown = current?.net === event.net && event.channels.find((c) => c.name === current!.chan);
+      if (shown) {
+        $("topic").textContent = shown.topic || "No topic";
+        $("nick").textContent = `${event.nick}>`;
+      }
+      drawStrips();
+      if (shown && visible()) markRead();
+      break;
+    }
+    case "open":
+      open(event.net, event.chan);
+      break;
+    case "info":
+      if (!isCurrent(event.net, event.chan)) return;
+      log.append(...event.lines.map((text) => el("div", "info", text)));
+      log.scrollTop = log.scrollHeight;
+      break;
     case "error":
       alarm(event.text.toUpperCase(), 6);
   }

@@ -41,6 +41,13 @@ export type ServerEvent =
   | { t: "link"; net: string; state: LinkState; since: number }
   | { t: "msg"; net: string; chan: string; m: Message }
   | { t: "history"; net: string; chan: string; msgs: Message[]; more: boolean }
+  /** Networks were added or removed */
+  | { t: "networks"; networks: Network[] }
+  | { t: "channels"; net: string; nick: string; channels: Channel[] }
+  /** Show this channel, after /join or /msg */
+  | { t: "open"; net: string; chan: string }
+  /** The answer to a command, only for the page that asked */
+  | { t: "info"; net: string; chan: string; lines: string[] }
   | { t: "error"; text: string };
 
 export type ClientEvent =

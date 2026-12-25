@@ -1,0 +1,66 @@
+// What a user types. Text that starts with "/" is never sent as a message, so a
+// mistyped "/msg NickServ identify" does not show a password to a channel.
+
+export type Input =
+  | { do: "say" | "action" | "notice"; target: string; text: string }
+  | { do: "join" | "part" | "query"; target: string; text: string }
+  | { do: "raw"; line: string }
+  | { do: "help"; text: string[] }
+  | { do: "error"; text: string };
+
+const HELP = [
+  "/me TEXT              say what you do",
+  "/msg NICK TEXT        private message",
+  "/query NICK           open a private chat",
+  "/notice TARGET TEXT   notice",
+  "/join #CHANNEL        join, and keep it",
+  "/part [#CHANNEL]      leave",
+  "/topic [TEXT]         show or set the topic",
+  "/whois NICK           who is this",
+  "/nick NAME            change your nick",
+  "/away [TEXT]          set or clear away",
+  "//TEXT                send text that starts with /",
+];
+
+/** A nick or a channel: one word, and not something IRC reads as more. */
+const NAME = /^[^\s,:*?!@\x00-\x1f][^\s,\x00-\x1f]{0,99}$/;
+export const isChannel = (name: string): boolean => /^[#&+!][^\s,\x00-\x1f]{1,99}$/.test(name);
+
+export function parseInput(typed: string, chan: string): Input {
+  if (!typed.startsWith("/")) return { do: "say", target: chan, text: typed };
+  if (typed.startsWith("//")) return { do: "say", target: chan, text: typed.slice(1) };
+
+  const [, command = "", rest = ""] = /^\/(\S*)\s*(.*)$/s.exec(typed)!;
+  const [, first = "", text = ""] = /^(\S*)\s*(.*)$/s.exec(rest)!;
+  const usage = (help: string): Input => ({ do: "error", text: `Use: ${help}` });
+
+  switch (command.toLowerCase()) {
+    case "help":
+      return { do: "help", text: HELP };
+    case "me":
+      return rest ? { do: "action", target: chan, text: rest } : usage("/me TEXT");
+    case "msg":
+      return NAME.test(first) && text ? { do: "say", target: first, text } : usage("/msg NICK TEXT");
+    case "notice":
+      return NAME.test(first) && text ? { do: "notice", target: first, text } : usage("/notice TARGET TEXT");
+    case "query":
+      return NAME.test(first) && !isChannel(first) ? { do: "query", target: first, text } : usage("/query NICK");
+    case "join":
+      return isChannel(first) && !text ? { do: "join", target: first, text } : usage("/join #CHANNEL");
+    case "part": {
+      const target = isChannel(first) ? first : chan;
+      return { do: "part", target, text: target === first ? text : rest };
+    }
+    case "topic":
+      if (!isChannel(chan)) return usage("/topic in a channel");
+      return { do: "raw", line: rest ? `TOPIC ${chan} :${rest}` : `TOPIC ${chan}` };
+    case "whois":
+      return NAME.test(first) && !text ? { do: "raw", line: `WHOIS ${first} ${first}` } : usage("/whois NICK");
+    case "nick":
+      return NAME.test(first) && !text ? { do: "raw", line: `NICK ${first}` } : usage("/nick NAME");
+    case "away":
+      return { do: "raw", line: rest ? `AWAY :${rest}` : "AWAY" };
+    default:
+      return { do: "error", text: `Unknown command /${command}. Nothing was sent. Try /help` };
+  }
+}

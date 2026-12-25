@@ -1,5 +1,6 @@
 // Made-up networks and people, to try the page without IRC.
 import type { Backend } from "./backend.ts";
+import { parseInput } from "./commands.ts";
 import type { Channel, ClientEvent, Message, Network, ServerEvent } from "./protocol.ts";
 
 const NICK = "you";
@@ -91,7 +92,12 @@ export class DemoBackend implements Backend {
     } else if (network.state !== "up") {
       reply({ t: "error", text: `${network.name} is not connected. The message was not sent.` });
     } else {
-      this.#add(network, channel, { ...this.#message(Date.now(), false), from: network.nick, text: event.text, own: true, mention: false });
+      const input = parseInput(event.text, chan);
+      if (input.do === "error") return reply({ t: "error", text: input.text });
+      if (input.do === "help") return reply({ t: "info", net, chan, lines: input.text });
+      if ((input.do !== "say" && input.do !== "action") || input.target !== chan) return reply({ t: "error", text: "This does not work in the demo" });
+      const kind = input.do === "action" ? "action" : "msg";
+      this.#add(network, channel, { ...this.#message(Date.now(), false), from: network.nick, text: input.text, kind, own: true, mention: false });
     }
   }
 
