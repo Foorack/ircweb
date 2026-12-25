@@ -74,10 +74,10 @@ function drawStrips(): void {
         if (c.unread) strip.classList.add("unread");
         if (c.mentions) strip.classList.add("mention");
         const peak = Math.max(6, ...c.traffic);
-        const traffic = el("span", "traffic", c.traffic.map((v) => BARS[Math.round((v / peak) * 7)]).join(""));
+        const traffic = el("span", "traffic", c.traffic.some((v) => v > 0) ? c.traffic.map((v) => BARS[Math.round((v / peak) * 7)]).join("") : "");
         traffic.setAttribute("aria-hidden", "true");
         const count = el("span", "count", c.mentions ? `@${c.mentions}` : c.unread ? String(Math.min(c.unread, 999)) : "");
-        strip.append(el("span", "name", c.name), count, traffic);
+        strip.append(el("span", "name", c.name), traffic, count);
         strip.onclick = () => open(n.id, c.name);
         return strip;
       }),
