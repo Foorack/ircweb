@@ -21,9 +21,15 @@
     <div id="alarm" role="alert" hidden></div>
     <nav id="strips" aria-label="Channels"></nav>
     <main>
-      <div id="head"><h1 id="title">NO CHANNEL</h1><p id="topic">Select a channel</p></div>
-      <div id="log" role="log" tabindex="0"></div>
-      <button id="latest" hidden>▼ LATEST</button>
+      <div id="head">
+        <div><h1 id="title">NO CHANNEL</h1><p id="topic">Select a channel</p></div>
+        <button id="people" aria-controls="members" aria-expanded="false" hidden></button>
+      </div>
+      <div id="body">
+        <div id="log" role="log" tabindex="0"></div>
+        <aside id="members" aria-label="Members" tabindex="0" hidden></aside>
+        <button id="latest" hidden>▼ LATEST</button>
+      </div>
       <form id="composer">
         <label for="text" id="nick">&gt;</label>
         <input id="text" maxlength="400" autocomplete="off" enterkeyhint="send" placeholder="Transmit" disabled>

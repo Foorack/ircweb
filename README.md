@@ -9,6 +9,7 @@ A web page for IRC that looks like a control room. It works on a phone and on a 
 
 - Many networks on one page, with unread messages, mentions and traffic per channel
 - A clear alarm when a network or the server is not connected
+- Member list, with operators first
 - Channels in one text file, and messages as text logs
 - Neon colors, and a **SUN** button for reading in direct sunlight
 - Written in TypeScript for [Bun](https://bun.sh), with no runtime dependencies

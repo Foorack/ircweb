@@ -52,7 +52,8 @@ function login(o: SojuOptions, netid: string | null, ready: (nick: string) => vo
 
 class Room {
   topic = "";
-  members = new Set<string>();
+  /** Nick to rank, such as "@" */
+  members = new Map<string, string>();
   recent: Message[] = [];
   read = 0;
   full = false;
@@ -138,7 +139,10 @@ class Link {
   handle(event: ClientEvent, reply: Reply): void {
     const room = this.#rooms.get(event.chan.toLowerCase());
     if (!room) return reply({ t: "error", text: "You are not in this channel" });
-    if (event.t === "read") {
+    if (event.t === "members") {
+      const members = [...room.members].map(([nick, rank]) => ({ nick, rank }));
+      reply({ t: "members", net: this.id, chan: event.chan, members });
+    } else if (event.t === "read") {
       const last = room.recent.at(-1)?.time ?? 0;
       if (last <= room.read) return;
       room.read = last;
@@ -283,7 +287,7 @@ class Link {
       case "JOIN": {
         const room = self ? this.#room(a) : this.#rooms.get(a.toLowerCase());
         if (!room) break;
-        room.members.add(l.from);
+        room.members.set(l.from, "");
         if (!self) return this.#event([a], l.from, "joined", l.tags);
         room.members.clear();
         this.#fetch(a, `LATEST ${a} * 100`, (msgs) => {
@@ -327,8 +331,9 @@ class Link {
         const rooms = this.#with(l.from);
         for (const r of rooms) {
           const { members } = this.#room(r);
+          const rank = members.get(l.from) ?? "";
           members.delete(l.from);
-          members.add(a);
+          members.set(a, rank);
         }
         if (self) this.nick = a;
         this.#event(rooms, l.from, `is now ${a}`, l.tags);
@@ -347,9 +352,13 @@ class Link {
       }
       case "353": {
         const room = this.#rooms.get(c.toLowerCase());
-        for (const n of (l.params[3] ?? "").split(" ")) if (n) room?.members.add(n.replace(/^[~&@%+]+/, "").split("!")[0]!);
+        for (const n of (l.params[3] ?? "").split(" ")) if (n) room?.members.set(n.replace(/^[~&@%+]+/, "").split("!")[0]!, /^[~&@%+]/.exec(n)?.[0] ?? "");
         break;
       }
+      case "MODE":
+        // Someone can have a new rank.
+        if (this.#rooms.has(a.toLowerCase())) this.#c.send(`NAMES ${a}`);
+        break;
       case "366":
         this.changed();
         break;

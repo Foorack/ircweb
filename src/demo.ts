@@ -59,7 +59,7 @@ export class DemoBackend implements Backend {
         return {
           name,
           topic,
-          members: Math.round(20 + 300 * busy),
+          members: PEOPLE.length + 1,
           unread: c === 0 ? 0 : Math.round(12 * busy * Math.random()),
           mentions: id === "campnet" && c === 1 ? 2 : 0,
           traffic: Array.from({ length: 15 }, () => Math.round(busy * 8 * Math.random())),
@@ -86,6 +86,9 @@ export class DemoBackend implements Backend {
 
     if (event.t === "read") {
       channel.unread = channel.mentions = 0;
+    } else if (event.t === "members") {
+      const members = [NICK, ...PEOPLE].map((nick, i) => ({ nick, rank: i === 2 ? "@" : i === 5 ? "+" : "" }));
+      reply({ t: "members", net, chan, members });
     } else if (event.t === "history") {
       const older = log.filter((m) => m.time < (event.before ?? Infinity));
       reply({ t: "history", net, chan, msgs: older.slice(-50), more: older.length > 50 });

@@ -26,6 +26,12 @@ export interface Channel {
   traffic: number[];
 }
 
+export interface Member {
+  nick: string;
+  /** The highest rank: "@" for an operator, "+" for voice, or empty */
+  rank: string;
+}
+
 export interface Network {
   id: string;
   name: string;
@@ -41,6 +47,8 @@ export type ServerEvent =
   | { t: "link"; net: string; state: LinkState; since: number }
   | { t: "msg"; net: string; chan: string; m: Message }
   | { t: "history"; net: string; chan: string; msgs: Message[]; more: boolean }
+  /** Who is in the channel, only for the page that asked */
+  | { t: "members"; net: string; chan: string; members: Member[] }
   /** Networks were added or removed */
   | { t: "networks"; networks: Network[] }
   | { t: "channels"; net: string; nick: string; channels: Channel[] }
@@ -53,6 +61,7 @@ export type ServerEvent =
 export type ClientEvent =
   | { t: "history"; net: string; chan: string; before?: number }
   | { t: "send"; net: string; chan: string; text: string }
+  | { t: "members"; net: string; chan: string }
   | { t: "read"; net: string; chan: string };
 
 const str = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
@@ -69,7 +78,8 @@ export function parseClientEvent(raw: string): ClientEvent | null {
   const { net, chan } = v;
   switch (v.t) {
     case "read":
-      return { t: "read", net, chan };
+    case "members":
+      return { t: v.t, net, chan };
     case "history":
       if (v.before !== undefined && !Number.isFinite(v.before)) return null;
       return { t: "history", net, chan, before: v.before as number | undefined };

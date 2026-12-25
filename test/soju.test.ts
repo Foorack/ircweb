@@ -31,7 +31,7 @@ function fakeSoju() {
           else if (l.startsWith("JOIN")) {
             joins.push({ line: l, up });
             if (up) s.write(`:me!u@h ${l}\r\n`);
-          }
+          } else if (l.startsWith("NAMES")) say(`353 me = ${l.slice(6)} :@boss +helper me`);
         }
       },
     },
@@ -59,6 +59,10 @@ test("channels are joined when a slow network is connected", async () => {
   await Bun.sleep(1500);
   expect(soju.joins).toEqual([{ line: "JOIN #one", up: true }, { line: "JOIN #two", up: true }]);
   expect(backend.networks()[0]!.channels.map((c) => c.name)).toEqual(["#one", "#two"]);
+  const replies: unknown[] = [];
+  backend.handle({ t: "members", net: "1", chan: "#one" }, (e) => replies.push(e));
+  const members = [{ nick: "boss", rank: "@" }, { nick: "helper", rank: "+" }, { nick: "me", rank: "" }];
+  expect(replies).toEqual([{ t: "members", net: "1", chan: "#one", members }]);
   soju.stop();
   await rm(dir, { recursive: true });
 });

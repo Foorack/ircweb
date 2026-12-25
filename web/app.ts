@@ -1,4 +1,4 @@
-import type { Channel, ClientEvent, Message, Network, ServerEvent } from "../src/protocol.ts";
+import type { Channel, ClientEvent, Member, Message, Network, ServerEvent } from "../src/protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $("log");
@@ -14,6 +14,7 @@ let loading = false;
 let retry = 0;
 let lastDay = "";
 let alarmTimer = 0;
+let membersTimer = 0;
 
 /** All text from IRC goes through textContent, never through HTML. */
 function el(tag: string, cls = "", text = ""): HTMLElement {
@@ -85,6 +86,48 @@ function drawStrips(): void {
   );
 }
 
+const wide = () => innerWidth >= 800;
+
+function drawPeople(): void {
+  const channel = current && find(current.net, current.chan)?.[1];
+  const count = channel?.members ?? 0;
+  const shown = count > 0 && document.body.dataset.members === "on";
+  $("people").hidden = count === 0;
+  $("people").textContent = `${count} ${count === 1 ? "MEMBER" : "MEMBERS"}`;
+  $("people").setAttribute("aria-expanded", String(shown));
+  if (shown && $("members").hidden) askMembers();
+  $("members").hidden = !shown;
+}
+
+/** Many people can join or leave at once, so wait a moment. */
+function askMembers(): void {
+  clearTimeout(membersTimer);
+  membersTimer = window.setTimeout(() => {
+    if (current && document.body.dataset.members === "on") send({ t: "members", ...current });
+  }, 200);
+}
+
+function drawMembers(members: Member[]): void {
+  const order = (m: Member) => "~&@%+".indexOf(m.rank || " ") >>> 0;
+  members.sort((a, b) => order(a) - order(b) || a.nick.localeCompare(b.nick, undefined, { sensitivity: "base" }));
+  const top = $("members").scrollTop;
+  $("members").replaceChildren(
+    ...members.map((m) => {
+      const line = el("div", "member");
+      const nick = el("span", "from", m.nick);
+      nick.style.setProperty("--h", String(hue(m.nick)));
+      line.append(el("span", "rank", m.rank), nick);
+      return line;
+    }),
+  );
+  $("members").scrollTop = top;
+}
+
+function setMembers(on: boolean): void {
+  document.body.dataset.members = on ? "on" : "off";
+  drawPeople();
+}
+
 function body(text: string): Node[] {
   return text.split(/(https?:\/\/[^\s<>"]+)/).map((part, i) => {
     if (i % 2 === 0) return document.createTextNode(part);
@@ -136,6 +179,10 @@ function open(net: string, chan: string): void {
   input.placeholder = `Transmit to ${chan}`;
   log.replaceChildren();
   $("latest").hidden = true;
+  $("members").replaceChildren();
+  if (!wide()) setMembers(false);
+  drawPeople();
+  askMembers();
   loading = send({ t: "history", net, chan });
   markRead();
   if (matchMedia("(pointer: fine)").matches) input.focus();
@@ -200,6 +247,7 @@ function receive(event: ServerEvent): void {
         if (stay) log.scrollTop = log.scrollHeight;
         else $("latest").hidden = false;
       }
+      if (shown && event.m.kind === "event") askMembers();
       if (shown && visible()) markRead();
       else drawStrips();
       break;
@@ -219,7 +267,19 @@ function receive(event: ServerEvent): void {
         $("nick").textContent = `${event.nick}>`;
       }
       drawStrips();
+      if (shown) {
+        drawPeople();
+        askMembers();
+      }
       if (shown && visible()) markRead();
+      break;
+    }
+    case "members": {
+      const channel = find(event.net, event.chan)?.[1];
+      if (!channel || !isCurrent(event.net, event.chan)) return;
+      channel.members = event.members.length;
+      drawPeople();
+      drawMembers(event.members);
       break;
     }
     case "open":
@@ -253,6 +313,12 @@ $("composer").onsubmit = (e) => {
   if (send({ t: "send", ...current, text })) input.value = "";
   else alarm("NOT SENT. NO CONTACT WITH SERVER");
 };
+$("people").onclick = () => {
+  setMembers(document.body.dataset.members !== "on");
+  // On a phone the list covers the messages, so it never starts open.
+  if (wide()) localStorage.setItem("members", document.body.dataset.members!);
+};
+setMembers(wide() && localStorage.getItem("members") !== "off");
 $("back").onclick = () => (document.body.dataset.view = "list");
 $("latest").onclick = () => (log.scrollTop = log.scrollHeight);
 log.onscroll = () => {
