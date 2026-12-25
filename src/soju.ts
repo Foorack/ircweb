@@ -122,12 +122,14 @@ class Link {
     this.state = state;
     this.since = Date.now();
     this.emit({ t: "link", net: this.id, state, since: this.since });
+    if (state === "up") setTimeout(() => this.sync(), 1000);
   }
 
   /** Joins and leaves channels, so that they match the file. */
   sync(): void {
     const config = this.config();
-    if (!config || !this.#ready) return;
+    // soju ignores a JOIN while the network is not connected.
+    if (!config || !this.#ready || this.state !== "up") return;
     const wanted = new Set(config.channels.map((c) => c.toLowerCase()));
     for (const c of config.channels) if (!this.#rooms.has(c.toLowerCase())) this.#c.send(`JOIN ${c}`);
     for (const [key, room] of this.#rooms) if (isChannel(room.name) && !wanted.has(key)) this.#c.send(`PART ${room.name}`);
