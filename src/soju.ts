@@ -3,13 +3,17 @@
 import type { Backend } from "./backend.ts";
 import { ChannelFile, type NetworkConfig } from "./channels.ts";
 import { isChannel, parseInput } from "./commands.ts";
+import { find } from "./find.ts";
 import { Connection, type Line, type Server, formatTags, parseTags, plain, split } from "./irc.ts";
-import type { Channel, ClientEvent, LinkState, Message, Network, ServerEvent } from "./protocol.ts";
+import { type Channel, type ClientEvent, type LinkState, type Listed, type Message, type Network, SYSTEM, type ServerEvent } from "./protocol.ts";
 
 const KEEP = 400;
 const PAGE = 50;
 const SLOT = 120_000;
 const SLOTS = 15;
+/** How long a list of all channels is used, and how long to wait for one */
+const LIST_AGE = 600_000;
+const LIST_WAIT = 30_000;
 const NEEDS = "sasl server-time batch echo-message soju.im/bouncer-networks";
 const WANTS = ["message-tags", "draft/chathistory", "draft/read-marker", "soju.im/bouncer-networks-notify"];
 
@@ -60,10 +64,11 @@ class Room {
   constructor(public name: string) {}
 
   view(): Channel {
-    const unread = this.recent.filter((m) => m.time > this.read && !m.own && m.kind !== "event");
+    const said = this.recent.filter((m) => m.kind !== "system");
+    const unread = said.filter((m) => m.time > this.read && !m.own && m.kind !== "event");
     const start = Date.now() - SLOT * SLOTS;
     const traffic = new Array<number>(SLOTS).fill(0);
-    for (const m of this.recent) if (m.time > start) traffic[Math.min(SLOTS - 1, Math.floor((m.time - start) / SLOT))]!++;
+    for (const m of said) if (m.time > start) traffic[Math.min(SLOTS - 1, Math.floor((m.time - start) / SLOT))]!++;
     return {
       name: this.name,
       topic: this.topic,
@@ -80,7 +85,13 @@ class Link {
   state: LinkState = "connecting";
   since = Date.now();
   #c: Connection;
-  #rooms = new Map<string, Room>();
+  #rooms = new Map<string, Room>([[SYSTEM, new Room(SYSTEM)]]);
+  /** All channels on the network, and who waits for them */
+  #all: { time: number; channels: Listed[] } | null = null;
+  #reading: Listed[] = [];
+  #waiting: ((error?: string) => void)[] = [];
+  #listTimer: Timer | undefined;
+  #startTimer: Timer | undefined;
   #ready = false;
   #batches = new Map<string, { target: string; msgs: Message[] }>();
   #history = new Map<string, ((msgs: Message[]) => void)[]>();
@@ -102,6 +113,7 @@ class Link {
       this.#batches.clear();
       for (const waiting of this.#history.values()) for (const done of waiting) done([]);
       this.#history.clear();
+      this.#listed("The connection was lost");
     });
   }
 
@@ -110,7 +122,8 @@ class Link {
   }
 
   view(): Network {
-    const rooms = [...this.#rooms.values()].sort((a, b) => Number(isChannel(b.name)) - Number(isChannel(a.name)) || a.name.localeCompare(b.name));
+    const order = (r: Room) => (r.name === SYSTEM ? 0 : isChannel(r.name) ? 1 : 2);
+    const rooms = [...this.#rooms.values()].sort((a, b) => order(a) - order(b) || a.name.localeCompare(b.name));
     return { id: this.id, name: this.name, nick: this.nick, state: this.state, since: this.since, channels: rooms.map((r) => r.view()) };
   }
 
@@ -118,12 +131,60 @@ class Link {
     this.#c.close();
   }
 
-  setState(state: LinkState): void {
+  setState(state: LinkState, error = ""): void {
     if (state === this.state) return;
     this.state = state;
     this.since = Date.now();
     this.emit({ t: "link", net: this.id, state, since: this.since });
-    if (state === "up") setTimeout(() => this.sync(), 1000);
+    if (state === "up") {
+      this.#system("Connected");
+      this.#start();
+    } else if (state === "down") {
+      this.#system(`Not connected${error ? `: ${plain(error)}` : ""}`);
+      this.#listed("The connection was lost");
+    }
+  }
+
+  /** When both soju and the network are ready. soju ignores what comes too early. */
+  #start(): void {
+    clearTimeout(this.#startTimer);
+    this.#startTimer = setTimeout(() => {
+      if (!this.#ready || this.state !== "up") return;
+      this.sync();
+      this.#c.send("MOTD");
+    }, 1000);
+  }
+
+  #system(text: string, from = this.name, tags: Line["tags"] = {}): void {
+    this.#add(SYSTEM, { id: Bun.randomUUIDv7(), time: Date.parse(tags.time ?? "") || Date.now(), from, text, kind: "system" });
+  }
+
+  /** Reading all channels is slow for the server, so the list is kept for a while. */
+  #list(text: string, reply: Reply): void {
+    const answer = (error?: string) => {
+      if (error) reply({ t: "list", net: this.id, text, found: [], matches: 0, error });
+      else reply(find(this.id, text, this.#all?.channels ?? []));
+    };
+    if (this.#all && Date.now() - this.#all.time < LIST_AGE) return answer();
+    if (!this.#ready || this.state !== "up") return answer(`${this.name} is not connected`);
+    this.#waiting.push(answer);
+    if (this.#waiting.length > 1) return;
+    this.#reading = [];
+    this.#c.send("LIST");
+    this.#listWait();
+  }
+
+  #listWait(): void {
+    clearTimeout(this.#listTimer);
+    this.#listTimer = setTimeout(() => this.#listed("The server did not send the list"), LIST_WAIT);
+  }
+
+  #listed(error?: string): void {
+    clearTimeout(this.#listTimer);
+    if (!this.#waiting.length) return;
+    if (!error) this.#all = { time: Date.now(), channels: this.#reading };
+    this.#reading = [];
+    for (const done of this.#waiting.splice(0)) done(error);
   }
 
   /** Joins and leaves channels, so that they match the file. */
@@ -137,6 +198,7 @@ class Link {
   }
 
   handle(event: ClientEvent, reply: Reply): void {
+    if (event.t === "list") return this.#list(event.text, reply);
     const room = this.#rooms.get(event.chan.toLowerCase());
     if (!room) return reply({ t: "error", text: "You are not in this channel" });
     if (event.t === "members") {
@@ -144,12 +206,13 @@ class Link {
       reply({ t: "members", net: this.id, chan: event.chan, members });
     } else if (event.t === "read") {
       const last = room.recent.at(-1)?.time ?? 0;
-      if (last <= room.read) return;
+      if (last <= room.read || room.name === SYSTEM) return;
       room.read = last;
       if (this.#ready) this.#c.send(`MARKREAD ${room.name} timestamp=${new Date(last).toISOString()}`);
       this.changed();
     } else if (event.t === "history") {
       const answer = (msgs: Message[], more: boolean) => reply({ t: "history", net: this.id, chan: event.chan, msgs, more });
+      if (room.name === SYSTEM) return answer(event.before === undefined ? room.recent : [], false);
       if (event.before === undefined) return answer(room.recent.slice(-PAGE), room.recent.length > PAGE || room.full);
       if (!this.#ready) return answer([], false);
       const before = new Date(event.before).toISOString();
@@ -165,6 +228,7 @@ class Link {
     const input = parseInput(event.text, event.chan);
     if (input.do === "error") return reply({ t: "error", text: input.text });
     if (input.do === "help") return reply({ t: "info", net: this.id, chan: event.chan, lines: input.text });
+    if (input.do === "list") return reply({ t: "find", net: this.id, text: input.text });
     if (input.do === "query") {
       this.#room(input.target);
       this.changed();
@@ -268,15 +332,21 @@ class Link {
         break;
       case "376":
       case "422":
+        // Later, this is the end of the answer to MOTD.
+        if (this.#ready) break;
         this.#ready = true;
         // soju sends the channels it is in right after this.
-        setTimeout(() => this.sync(), 1000);
+        this.#start();
         break;
       case "PRIVMSG":
       case "NOTICE": {
         // CTCP requests, such as VERSION, are not for people.
         if (b.startsWith("\x01") && !b.startsWith("\x01ACTION ")) break;
-        if (!l.from || l.from.includes(".")) break;
+        // Servers have a dot in their name, and nicks do not.
+        if (!l.from || l.from.includes(".")) {
+          if (said) this.#system(said, l.from || this.name, l.tags);
+          break;
+        }
         const target = isChannel(a) ? a : self ? a : l.from;
         const fresh = !this.#rooms.has(target.toLowerCase());
         this.#add(target, this.#message(l));
@@ -362,6 +432,21 @@ class Link {
       case "366":
         this.changed();
         break;
+      case "372":
+        this.#system(said.replace(/^- ?/, ""), l.from, l.tags);
+        break;
+      case "322":
+        if (isChannel(b)) this.#reading.push({ name: b, members: Number(c) || 0, topic: plain(l.params[3] ?? "").slice(0, 300) });
+        if (this.#waiting.length) this.#listWait();
+        break;
+      case "323":
+        this.#listed();
+        break;
+      case "263":
+        // The server is busy.
+        if (b === "LIST") this.#listed(plain(c));
+        else this.#answer((q) => q.reply({ t: "error", text: plain(c) }));
+        break;
       case "MARKREAD": {
         const room = this.#rooms.get(a.toLowerCase());
         const read = Date.parse(b.replace("timestamp=", ""));
@@ -379,7 +464,10 @@ class Link {
         const text = plain(l.params.slice(1).join(" "));
         if ([301, 305, 306, 311, 312, 313, 317, 319, 330, 338, 671].includes(code)) {
           this.#answer((q) => q.reply({ t: "info", net: this.id, chan: q.chan, lines: [text] }));
-        } else if (code >= 400 && code < 600) this.#answer((q) => q.reply({ t: "error", text }));
+        } else if (code >= 400 && code < 600) {
+          this.#system(text, l.from, l.tags);
+          this.#answer((q) => q.reply({ t: "error", text }));
+        }
       }
     }
   }
@@ -476,8 +564,8 @@ export class SojuBackend implements Backend {
   }
 
   #state(id: string): void {
-    const state = this.#known.get(id)?.state;
-    this.#links.get(id)?.setState(state === "connected" ? "up" : state === "disconnected" ? "down" : "connecting");
+    const { state, error } = this.#known.get(id) ?? {};
+    this.#links.get(id)?.setState(state === "connected" ? "up" : state === "disconnected" ? "down" : "connecting", error);
   }
 
   #line(l: Line): void {

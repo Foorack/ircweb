@@ -1,8 +1,9 @@
-import type { Channel, ClientEvent, Member, Message, Network, ServerEvent } from "../src/protocol.ts";
+import { type Channel, type ClientEvent, type Listed, type Member, type Message, type Network, SYSTEM, type ServerEvent } from "../src/protocol.ts";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const log = $("log");
 const input = $<HTMLInputElement>("text");
+const search = $<HTMLInputElement>("search");
 const BARS = "▁▂▃▄▅▆▇█";
 
 let socket: WebSocket | null = null;
@@ -15,6 +16,9 @@ let retry = 0;
 let lastDay = "";
 let alarmTimer = 0;
 let membersTimer = 0;
+let searchTimer = 0;
+/** The network where we look for channels */
+let finding: string | null = null;
 
 /** All text from IRC goes through textContent, never through HTML. */
 function el(tag: string, cls = "", text = ""): HTMLElement {
@@ -35,7 +39,8 @@ const find = (net: string, chan: string): [Network, Channel] | null => {
   return network && channel ? [network, channel] : null;
 };
 const isCurrent = (net: string, chan: string) => current?.net === net && current.chan === chan;
-const visible = () => !document.hidden && (document.body.dataset.view === "chat" || innerWidth >= 800);
+const label = (network: Network, chan: string) => (chan === SYSTEM ? network.name : chan);
+const visible = () => !document.hidden && !finding && (document.body.dataset.view === "chat" || innerWidth >= 800);
 const atEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;
 
 function hue(nick: string): number {
@@ -70,7 +75,7 @@ function drawStrips(): void {
   );
   $("strips").replaceChildren(
     ...networks.flatMap((n) => [
-      el("h2", n.state, `${n.name} ${n.state === "up" ? n.nick : n.state}`),
+      heading(n),
       ...n.channels.map((c) => {
         const strip = el("button", "strip");
         if (isCurrent(n.id, c.name)) strip.setAttribute("aria-current", "true");
@@ -80,8 +85,8 @@ function drawStrips(): void {
         const traffic = el("span", "traffic", c.traffic.some((v) => v > 0) ? c.traffic.map((v) => BARS[Math.round((v / peak) * 7)]).join("") : "");
         traffic.setAttribute("aria-hidden", "true");
         const count = el("span", "count", c.mentions ? `@${c.mentions}` : c.unread ? String(Math.min(c.unread, 999)) : "");
-        strip.append(el("span", "name", c.name), traffic, count);
-        strip.onclick = () => open(n.id, c.name);
+        strip.append(el("span", "name", label(n, c.name)), traffic, count);
+        strip.onclick = () => go(n.id, c.name);
         return strip;
       }),
     ]),
@@ -89,7 +94,73 @@ function drawStrips(): void {
   if (focused >= 0) $("strips").querySelectorAll("button")[focused]?.focus({ preventScroll: true });
 }
 
+function heading(n: Network): HTMLElement {
+  const head = el("div", "network");
+  const button = el("button", "", "+ JOIN");
+  button.setAttribute("aria-label", `Find channels on ${n.name}`);
+  button.onclick = () => openFinder(n.id, "");
+  head.append(el("h2", n.state, `${n.name} ${n.state === "up" ? n.nick : n.state}`), button);
+  return head;
+}
+
 const wide = () => innerWidth >= 800;
+
+function openFinder(net: string, text: string): void {
+  const network = networks.find((n) => n.id === net);
+  if (!network) return;
+  finding = net;
+  $("finder").hidden = false;
+  document.body.dataset.view = "chat";
+  search.value = text;
+  search.placeholder = `Find channels on ${network.name}`;
+  $("found").replaceChildren();
+  askChannels();
+  search.focus();
+}
+
+function closeFinder(): void {
+  if (!finding) return;
+  finding = null;
+  clearTimeout(searchTimer);
+  $("finder").hidden = true;
+  if (!current) document.body.dataset.view = "list";
+  markRead();
+}
+
+function askChannels(): void {
+  if (!finding) return;
+  $("matches").textContent = "Reading the channel list";
+  if (!send({ t: "list", net: finding, chan: SYSTEM, text: search.value })) $("matches").textContent = "No contact with server";
+}
+
+function drawFound(event: ServerEvent & { t: "list" }): void {
+  if (event.net !== finding || event.text !== search.value) return;
+  const { found, matches, error } = event;
+  const count = `${matches} ${matches === 1 ? "channel" : "channels"}`;
+  $("matches").textContent = error ?? (matches > found.length ? `${count}. These are the ${found.length} biggest` : matches ? count : "No channels found");
+  $("found").replaceChildren(...found.map((c) => foundRow(event.net, c)));
+  $("found").scrollTop = 0;
+}
+
+function foundRow(net: string, c: Listed): HTMLElement {
+  const joined = networks.find((n) => n.id === net)?.channels.find((x) => x.name.toLowerCase() === c.name.toLowerCase());
+  const line = el("button", joined ? "joined" : "");
+  line.append(el("span", "name", c.name), el("span", "size", String(c.members)), el("span", "about", c.topic));
+  line.title = joined ? `Open ${c.name}` : `Join ${c.name}`;
+  // The server answers a join with "open", or with an error.
+  line.onclick = () => {
+    if (joined) go(net, joined.name);
+    else if (!send({ t: "send", net, chan: SYSTEM, text: `/join ${c.name}` })) alarm("NOT SENT. NO CONTACT WITH SERVER");
+  };
+  return line;
+}
+
+/** Opens a channel because the user wants it, so it also closes the finder. */
+function go(net: string, chan: string): void {
+  open(net, chan);
+  closeFinder();
+  if (matchMedia("(pointer: fine)").matches) input.focus();
+}
 
 function drawPeople(): void {
   const channel = current && find(current.net, current.chan)?.[1];
@@ -175,11 +246,11 @@ function open(net: string, chan: string): void {
   lastDay = "";
   localStorage.setItem("channel", JSON.stringify(current));
   document.body.dataset.view = "chat";
-  $("title").textContent = chan;
-  $("topic").textContent = channel.topic || "No topic";
+  $("title").textContent = label(network, chan);
+  $("topic").textContent = about(chan, channel.topic);
   $("nick").textContent = `${network.nick}>`;
   input.disabled = $<HTMLButtonElement>("send").disabled = false;
-  input.placeholder = `Transmit to ${chan}`;
+  input.placeholder = chan === SYSTEM ? "Type a command, such as /list" : `Transmit to ${chan}`;
   log.replaceChildren();
   $("latest").hidden = true;
   $("members").replaceChildren();
@@ -188,8 +259,10 @@ function open(net: string, chan: string): void {
   askMembers();
   loading = send({ t: "history", net, chan });
   markRead();
-  if (matchMedia("(pointer: fine)").matches) input.focus();
+  if (!finding && matchMedia("(pointer: fine)").matches) input.focus();
 }
+
+const about = (chan: string, topic: string) => (chan === SYSTEM ? "Messages from the server" : topic || "No topic");
 
 function markRead(): void {
   const found = current && find(current.net, current.chan);
@@ -209,6 +282,7 @@ function receive(event: ServerEvent): void {
       const saved = current ?? JSON.parse(localStorage.getItem("channel") ?? "null");
       if (saved) open(saved.net, saved.chan);
       if (view) document.body.dataset.view = view;
+      askChannels();
       break;
     }
     case "link": {
@@ -238,9 +312,10 @@ function receive(event: ServerEvent): void {
     case "msg": {
       const channel = find(event.net, event.chan)?.[1];
       if (!channel) return;
-      channel.traffic[channel.traffic.length - 1]!++;
+      const system = event.m.kind === "system";
+      if (!system) channel.traffic[channel.traffic.length - 1]!++;
       const shown = isCurrent(event.net, event.chan);
-      if (!event.m.own && event.m.kind !== "event") {
+      if (!event.m.own && !system && event.m.kind !== "event") {
         channel.unread++;
         if (event.m.mention) channel.mentions++;
       }
@@ -266,7 +341,7 @@ function receive(event: ServerEvent): void {
       Object.assign(network, { nick: event.nick, channels: event.channels });
       const shown = current?.net === event.net && event.channels.find((c) => c.name === current!.chan);
       if (shown) {
-        $("topic").textContent = shown.topic || "No topic";
+        $("topic").textContent = about(shown.name, shown.topic);
         $("nick").textContent = `${event.nick}>`;
       }
       drawStrips();
@@ -286,7 +361,13 @@ function receive(event: ServerEvent): void {
       break;
     }
     case "open":
-      open(event.net, event.chan);
+      go(event.net, event.chan);
+      break;
+    case "find":
+      openFinder(event.net, event.text);
+      break;
+    case "list":
+      drawFound(event);
       break;
     case "info":
       if (!isCurrent(event.net, event.chan)) return;
@@ -322,7 +403,18 @@ $("people").onclick = () => {
   if (wide()) localStorage.setItem("members", document.body.dataset.members!);
 };
 setMembers(wide() && localStorage.getItem("members") !== "off");
-$("back").onclick = () => (document.body.dataset.view = "list");
+$("back").onclick = () => {
+  closeFinder();
+  document.body.dataset.view = "list";
+};
+$("close").onclick = () => {
+  closeFinder();
+  if (current) input.focus();
+};
+search.oninput = () => {
+  clearTimeout(searchTimer);
+  searchTimer = window.setTimeout(askChannels, 150);
+};
 $("latest").onclick = () => (log.scrollTop = log.scrollHeight);
 log.onscroll = () => {
   if (atEnd()) $("latest").hidden = true;
@@ -339,7 +431,7 @@ function step(by: 1 | -1, ...wanted: ((c: Channel) => boolean)[]): void {
   for (const want of wanted) {
     const next = order.find(({ net, c }) => want(c) && !isCurrent(net, c.name));
     if (!next) continue;
-    open(next.net, next.c.name);
+    go(next.net, next.c.name);
     input.focus();
     $("strips").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
     return;
@@ -360,12 +452,13 @@ document.addEventListener("keydown", (e) => {
     "Alt+KeyA": () => step(1, (c) => c.mentions > 0, (c) => c.unread > 0),
     "Alt+KeyM": () => $("people").click(),
     Escape: () => {
+      if (finding) return $("close").click();
       log.scrollTop = log.scrollHeight;
       input.focus();
     },
   };
   // The browser already scrolls a list that has the focus.
-  if (!inList) {
+  if (!inList && !finding) {
     keys.PageUp = () => log.scrollBy(0, -page);
     keys.PageDown = () => log.scrollBy(0, page);
   }

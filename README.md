@@ -10,6 +10,8 @@ A web page for IRC that looks like a control room. It works on a phone and on a 
 - Many networks on one page, with unread messages, mentions and traffic per channel
 - A clear alarm when a network or the server is not connected
 - Member list, with operators first
+- Find channels on a network by name or topic, and join them
+- The welcome text, notices and errors from each server, in their own channel
 - Channels in one text file, and messages as text logs
 - Neon colors, and a **SUN** button for reading in direct sunlight
 - Written in TypeScript for [Bun](https://bun.sh), with no runtime dependencies
@@ -51,10 +53,21 @@ list stays in use. Networks that are only in soju are left alone.
 
 ## Commands
 
-`/me` `/msg` `/query` `/notice` `/join` `/part` `/topic` `/whois` `/nick` `/away` `/help`
+`/me` `/msg` `/query` `/notice` `/join` `/part` `/list` `/topic` `/whois` `/nick` `/away` `/help`
 
 Text that starts with `/` is never sent to a channel, so a mistyped `/msg NickServ identify`
 does not show your password. Use `//` to send text that starts with a slash.
+
+## Find channels
+
+**+ JOIN** next to a network, or `/list TEXT`, shows the biggest channels that match. Select
+one to join it. The list is read from the network at most every 10 minutes. Secret channels
+are not in it.
+
+## Server messages
+
+Each network starts with a channel that has its own name, for messages from the server. They
+are not stored, so they are gone after ircweb restarts.
 
 ## Keyboard
 

@@ -35,6 +35,14 @@
         <input id="text" maxlength="400" autocomplete="off" enterkeyhint="send" placeholder="Transmit" disabled>
         <button id="send" disabled>SEND</button>
       </form>
+      <section id="finder" aria-label="Find channels" hidden>
+        <div>
+          <input id="search" type="search" maxlength="100" autocomplete="off" autocapitalize="off" enterkeyhint="search">
+          <button id="close">CLOSE</button>
+        </div>
+        <p id="matches" role="status"></p>
+        <div id="found"></div>
+      </section>
     </main>
   </body>
 </html>

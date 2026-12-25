@@ -1,7 +1,8 @@
 // Made-up networks and people, to try the page without IRC.
 import type { Backend } from "./backend.ts";
 import { parseInput } from "./commands.ts";
-import type { Channel, ClientEvent, Message, Network, ServerEvent } from "./protocol.ts";
+import { find } from "./find.ts";
+import { type Channel, type ClientEvent, type Listed, type Message, type Network, SYSTEM, type ServerEvent } from "./protocol.ts";
 
 const NICK = "you";
 const PEOPLE = ["kestrel", "ada_l", "mothwing", "Bitrot", "sparks", "n0va", "tove", "gridlock", "piet", "wren"];
@@ -35,6 +36,13 @@ const TOPICS: Record<string, Record<string, string>> = {
   libera: { "#bun": "Fast things", "#self-hosting": "It was DNS" },
 };
 
+const WELCOME = ["Connected", "Welcome to the demo", "The networks and people here are made up", "Type /list to find channels"];
+const THINGS = ["antennas", "bikes", "cheese", "drones", "fonts", "gardens", "keyboards", "lasers", "maps", "modems", "printers", "robots", "tea", "trains"];
+const OTHERS: Listed[] = THINGS.flatMap((thing, i) => [
+  { name: `#${thing}`, topic: `All about ${thing}`, members: 240 - i * 13 },
+  { name: `#${thing}-help`, topic: `Questions about ${thing}. Be patient`, members: 60 - i * 3 },
+]);
+
 const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)]!;
 
 export class DemoBackend implements Backend {
@@ -66,6 +74,10 @@ export class DemoBackend implements Backend {
         } satisfies Channel;
       }),
     }));
+    for (const n of this.#networks) {
+      n.channels.unshift({ name: SYSTEM, topic: "", members: 0, unread: 0, mentions: 0, traffic: new Array(15).fill(0) });
+      this.#logs.set(`${n.id} ${SYSTEM}`, WELCOME.map((text) => ({ id: String(this.#next++), time: n.since, from: n.name, text, kind: "system" })));
+    }
     setInterval(() => this.#chatter(), 2500);
   }
 
@@ -84,9 +96,14 @@ export class DemoBackend implements Backend {
     const log = this.#logs.get(`${net} ${chan}`);
     if (!network || !channel || !log) return reply({ t: "error", text: "No such channel" });
 
-    if (event.t === "read") {
+    if (event.t === "list") {
+      if (network.state !== "up") return reply({ t: "list", net, text: event.text, found: [], matches: 0, error: `${network.name} is not connected` });
+      const own = network.channels.filter((c) => c.name !== SYSTEM);
+      reply(find(net, event.text, [...own, ...OTHERS]));
+    } else if (event.t === "read") {
       channel.unread = channel.mentions = 0;
     } else if (event.t === "members") {
+      if (chan === SYSTEM) return;
       const members = [NICK, ...PEOPLE].map((nick, i) => ({ nick, rank: i === 2 ? "@" : i === 5 ? "+" : "" }));
       reply({ t: "members", net, chan, members });
     } else if (event.t === "history") {
@@ -98,6 +115,7 @@ export class DemoBackend implements Backend {
       const input = parseInput(event.text, chan);
       if (input.do === "error") return reply({ t: "error", text: input.text });
       if (input.do === "help") return reply({ t: "info", net, chan, lines: input.text });
+      if (input.do === "list") return reply({ t: "find", net, text: input.text });
       if ((input.do !== "say" && input.do !== "action") || input.target !== chan) return reply({ t: "error", text: "This does not work in the demo" });
       const kind = input.do === "action" ? "action" : "msg";
       this.#add(network, channel, { ...this.#message(Date.now(), false), from: network.nick, text: input.text, kind, own: true, mention: false });
@@ -125,7 +143,8 @@ export class DemoBackend implements Backend {
 
   #chatter(): void {
     const network = pick(this.#networks.filter((n) => n.state === "up"));
-    const channel = network.channels[Math.floor(Math.random() ** 2 * network.channels.length)]!;
+    const channels = network.channels.filter((c) => c.name !== SYSTEM);
+    const channel = channels[Math.floor(Math.random() ** 2 * channels.length)]!;
     this.#add(network, channel, this.#message(Date.now(), Math.random() < 0.08));
   }
 }

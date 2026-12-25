@@ -28,6 +28,10 @@ test("text with a slash is never sent to the channel", () => {
   expect(parseInput("/ME waves", "#c")).toEqual({ do: "action", target: "#c", text: "waves" });
   expect(parseInput("/part bye", "#c")).toEqual({ do: "part", target: "#c", text: "bye" });
   expect(parseInput("/join #a,#b", "#c").do).toBe("error");
+  expect(parseInput("/list tea", "#c")).toEqual({ do: "list", text: "tea" });
+  // Nothing goes to the channel with server messages, because "*" is not a real channel.
+  for (const text of ["hi", "//hi", "/me waves", "/part", "/part bye"]) expect(parseInput(text, "*").do).toBe("error");
+  expect(parseInput("/join #a", "*").do).toBe("join");
 });
 
 test("the channel file is checked", () => {

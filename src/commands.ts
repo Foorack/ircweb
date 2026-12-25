@@ -1,9 +1,11 @@
 // What a user types. Text that starts with "/" is never sent as a message, so a
 // mistyped "/msg NickServ identify" does not show a password to a channel.
+import { SYSTEM } from "./protocol.ts";
 
 export type Input =
   | { do: "say" | "action" | "notice"; target: string; text: string }
   | { do: "join" | "part" | "query"; target: string; text: string }
+  | { do: "list"; text: string }
   | { do: "raw"; line: string }
   | { do: "help"; text: string[] }
   | { do: "error"; text: string };
@@ -15,6 +17,7 @@ const HELP = [
   "/notice TARGET TEXT   notice",
   "/join #CHANNEL        join, and keep it",
   "/part [#CHANNEL]      leave",
+  "/list [TEXT]          find channels",
   "/topic [TEXT]         show or set the topic",
   "/whois NICK           who is this",
   "/nick NAME            change your nick",
@@ -34,6 +37,7 @@ const NAME = /^[^\s,:*?!@\x00-\x1f][^\s,\x00-\x1f]{0,99}$/;
 export const isChannel = (name: string): boolean => /^[#&+!][^\s,\x00-\x1f]{1,99}$/.test(name);
 
 export function parseInput(typed: string, chan: string): Input {
+  if (chan === SYSTEM && !/^\/[^/]/.test(typed)) return { do: "error", text: "Nobody reads this here. Type a command, such as /list" };
   if (!typed.startsWith("/")) return { do: "say", target: chan, text: typed };
   if (typed.startsWith("//")) return { do: "say", target: chan, text: typed.slice(1) };
 
@@ -45,6 +49,7 @@ export function parseInput(typed: string, chan: string): Input {
     case "help":
       return { do: "help", text: HELP };
     case "me":
+      if (chan === SYSTEM) return usage("/me in a channel");
       return rest ? { do: "action", target: chan, text: rest } : usage("/me TEXT");
     case "msg":
       return NAME.test(first) && text ? { do: "say", target: first, text } : usage("/msg NICK TEXT");
@@ -56,8 +61,11 @@ export function parseInput(typed: string, chan: string): Input {
       return isChannel(first) && !text ? { do: "join", target: first, text } : usage("/join #CHANNEL");
     case "part": {
       const target = isChannel(first) ? first : chan;
+      if (target === SYSTEM) return usage("/part #CHANNEL");
       return { do: "part", target, text: target === first ? text : rest };
     }
+    case "list":
+      return { do: "list", text: rest.slice(0, 100) };
     case "topic":
       if (!isChannel(chan)) return usage("/topic in a channel");
       return { do: "raw", line: rest ? `TOPIC ${chan} :${rest}` : `TOPIC ${chan}` };
