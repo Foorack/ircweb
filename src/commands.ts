@@ -20,6 +20,13 @@ const HELP = [
   "/nick NAME            change your nick",
   "/away [TEXT]          set or clear away",
   "//TEXT                send text that starts with /",
+  "",
+  "Alt+Up, Alt+Down      previous or next channel",
+  "Alt+Shift+Up, +Down   the same, only channels with new messages",
+  "Alt+A                 next mention, or else next new message",
+  "PageUp, PageDown      scroll the messages",
+  "Alt+M                 show or hide the members",
+  "Escape                newest message, and back to typing",
 ];
 
 /** A nick or a channel: one word, and not something IRC reads as more. */

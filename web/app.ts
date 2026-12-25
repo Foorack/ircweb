@@ -59,6 +59,8 @@ function checkLinks(): void {
 }
 
 function drawStrips(): void {
+  // The buttons are made again, so give the focus back.
+  const focused = [...$("strips").querySelectorAll("button")].indexOf(document.activeElement as HTMLButtonElement);
   $("links").replaceChildren(
     ...networks.map((n) => {
       const link = el("span", `link ${n.state}`, n.name);
@@ -84,6 +86,7 @@ function drawStrips(): void {
       }),
     ]),
   );
+  if (focused >= 0) $("strips").querySelectorAll("button")[focused]?.focus({ preventScroll: true });
 }
 
 const wide = () => innerWidth >= 800;
@@ -287,7 +290,7 @@ function receive(event: ServerEvent): void {
       break;
     case "info":
       if (!isCurrent(event.net, event.chan)) return;
-      log.append(...event.lines.map((text) => el("div", "info", text)));
+      log.append(...event.lines.map((text) => el("div", "info", text || " ")));
       log.scrollTop = log.scrollHeight;
       break;
     case "error":
@@ -326,6 +329,50 @@ log.onscroll = () => {
   if (log.scrollTop < 80 && more && !loading && current) loading = send({ t: "history", ...current, before: oldest });
 };
 document.addEventListener("visibilitychange", markRead);
+
+/** Opens the next channel that matches, and starts again at the end of the list. */
+function step(by: 1 | -1, ...wanted: ((c: Channel) => boolean)[]): void {
+  const all = networks.flatMap((n) => n.channels.map((c) => ({ net: n.id, c })));
+  const at = all.findIndex(({ net, c }) => isCurrent(net, c.name));
+  const start = at < 0 && by < 0 ? 0 : at;
+  const order = all.map((_, i) => all[(start + by * (i + 1) + all.length * 2) % all.length]!);
+  for (const want of wanted) {
+    const next = order.find(({ net, c }) => want(c) && !isCurrent(net, c.name));
+    if (!next) continue;
+    open(next.net, next.c.name);
+    input.focus();
+    $("strips").querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing || e.ctrlKey || e.metaKey) return;
+  // By place on the keyboard, because Option+A types another letter on a Mac.
+  const key = e.altKey ? `Alt+${e.shiftKey ? "Shift+" : ""}${e.code}` : e.key;
+  const page = log.clientHeight * 0.9;
+  const inList = document.activeElement === log || document.activeElement === $("members");
+  const keys: Record<string, () => void> = {
+    "Alt+ArrowDown": () => step(1, () => true),
+    "Alt+ArrowUp": () => step(-1, () => true),
+    "Alt+Shift+ArrowDown": () => step(1, (c) => c.unread > 0),
+    "Alt+Shift+ArrowUp": () => step(-1, (c) => c.unread > 0),
+    "Alt+KeyA": () => step(1, (c) => c.mentions > 0, (c) => c.unread > 0),
+    "Alt+KeyM": () => $("people").click(),
+    Escape: () => {
+      log.scrollTop = log.scrollHeight;
+      input.focus();
+    },
+  };
+  // The browser already scrolls a list that has the focus.
+  if (!inList) {
+    keys.PageUp = () => log.scrollBy(0, -page);
+    keys.PageDown = () => log.scrollBy(0, page);
+  }
+  if (!Object.hasOwn(keys, key)) return;
+  e.preventDefault();
+  keys[key]!();
+});
 
 function setSun(on: boolean): void {
   document.documentElement.classList.toggle("sun", on);

@@ -56,6 +56,17 @@ list stays in use. Networks that are only in soju are left alone.
 Text that starts with `/` is never sent to a channel, so a mistyped `/msg NickServ identify`
 does not show your password. Use `//` to send text that starts with a slash.
 
+## Keyboard
+
+| Keys | What they do |
+| --- | --- |
+| `Alt+Up`, `Alt+Down` | Previous or next channel |
+| `Alt+Shift+Up`, `Alt+Shift+Down` | The same, only channels with new messages |
+| `Alt+A` | Next mention, or else the next new message |
+| `PageUp`, `PageDown` | Scroll the messages |
+| `Alt+M` | Show or hide the members |
+| `Escape` | Go to the newest message, and back to typing |
+
 ## Login
 
 ircweb has no passwords. It trusts a header from a proxy that does the login, such as
